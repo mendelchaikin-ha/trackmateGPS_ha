@@ -57,6 +57,7 @@ class TrackmateClient:
         self._msg_id: str | None = None
         self._groups_token: str | None = None
         self._points: dict[Any, dict] = {}
+        self._assets: dict[str, dict[str, Any]] = {}
 
     async def _ensure_http(self) -> aiohttp.ClientSession:
         if self._http is None or self._http.closed:
@@ -382,8 +383,27 @@ class TrackmateClient:
         return bool(pts)
 
     def vehicles(self) -> dict[str, dict[str, Any]]:
-        """Latest known position of every vehicle seen so far."""
-        return _parse_motus({"Points": list(self._points.values())})
+        """Every vehicle on the account, with its latest known position.
+
+        Vehicles the server has not sent a position for yet (parked buses
+        overnight) are listed without coordinates, so their trackers keep
+        their last known spot instead of going unavailable.
+        """
+        found = _parse_motus({"Points": list(self._points.values())})
+        for vid, asset in self._assets.items():
+            if vid not in found:
+                found[vid] = {
+                    "id": vid,
+                    "asset_id": asset["asset_id"],
+                    "name": asset["name"],
+                    "latitude": None,
+                    "longitude": None,
+                    "speed": None,
+                    "heading": None,
+                    "last_update": None,
+                    "source": "vehicle_list",
+                }
+        return found
 
     async def connect_live(self) -> dict[str, dict[str, Any]]:
         """Open a fresh connection and return the current vehicles."""
@@ -409,7 +429,7 @@ class TrackmateClient:
                 timeout=aiohttp.ClientTimeout(total=20),
                 allow_redirects=True,
             ) as resp:
-                await resp.read()
+                page_html = await resp.text()
                 final_url = str(resp.url).lower()
                 _LOGGER.debug("Tracking page -> %s", resp.status)
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
@@ -424,6 +444,11 @@ class TrackmateClient:
             await self.login()
             await self._open_live(_retried=True)
             return
+
+        assets = _parse_asset_list(page_html)
+        if assets:
+            self._assets = assets
+        del page_html
 
         # Step 2: negotiate.
         connection_data = json.dumps([
@@ -613,6 +638,28 @@ def _extract_signalr_points(msg: dict) -> list[dict]:
 def _slug(text: str) -> str:
     t = re.sub(r"[^\w\s-]", "", (text or "").lower().strip())
     return re.sub(r"[\s_-]+", "_", t).strip("_") or "unknown"
+
+
+def _parse_asset_list(page_html: str) -> dict[str, dict[str, Any]]:
+    """Read the account's vehicle list from the tracking page."""
+    m = re.search(r'var\s+allUserVehicles\s*=\s*"(\[.+?\])"\s*;',
+                  page_html or "", re.DOTALL)
+    if not m:
+        return {}
+    try:
+        asset_list = json.loads(m.group(1).replace('\\"', '"'))
+    except json.JSONDecodeError as e:
+        _LOGGER.debug("Vehicle list parse failed: %s", e)
+        return {}
+    assets: dict[str, dict[str, Any]] = {}
+    for asset in asset_list:
+        if not isinstance(asset, dict):
+            continue
+        aid = asset.get("Id", 0)
+        vid = _slug(str(aid))
+        assets[vid] = {"asset_id": aid,
+                       "name": str(asset.get("AssetName") or f"Vehicle {aid}")}
+    return assets
 
 
 def _parse_motus(data: dict) -> dict[str, dict[str, Any]]:
