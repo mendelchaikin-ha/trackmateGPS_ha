@@ -51,6 +51,26 @@ Each vehicle also gets a `sensor.<vehicle>_eta_home` sensor: minutes until the b
 
 Use it in automations, for example a numeric state trigger when the ETA drops below 8 minutes.
 
+## Bus status sensors
+
+Each vehicle also gets:
+
+- **Status**: `moving`, `stopped`, or `offline` (no report for 3 hours). Its `last_report` attribute is when TrackMate last heard from the bus.
+- **Speed**: from the bus's last report, in mph.
+- **Tracker quiet** (diagnostic, problem class): on when the tracker stops reporting for 30 minutes after the bus was moving, or for 3 hours at any time. A parked bus reporting less often does not count.
+
+## Minutes on the map
+
+Trackers have a `map_label` attribute: the minutes until the bus reaches home (like `7m`) while there is an ETA, and a short name (like `5🚌`) otherwise. To show it on a map card's marker:
+
+```yaml
+type: map
+entities:
+  - entity: device_tracker.uly_bus_5
+    label_mode: attribute
+    attribute: map_label
+```
+
 ## Options
 
 After setup, click **Configure** on the integration to adjust:

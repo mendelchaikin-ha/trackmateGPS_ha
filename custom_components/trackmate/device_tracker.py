@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import logging
+import time
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.device_tracker import SourceType, TrackerEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_USERNAME, DOMAIN
 from .coordinator import TrackmateCoordinator
+from .status import map_label
+
+TICK = timedelta(seconds=30)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +61,8 @@ class TrackmateTracker(CoordinatorEntity[TrackmateCoordinator], TrackerEntity,
 
         self._attr_unique_id = f"trackmate_{username}_{vid}"
         self._attr_name = vname
+        self._vname = str(vname)
+        self._shown_label: str | None = None
         self._attr_icon = "mdi:car-connected"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, f"{username}_{vid}")},
@@ -71,6 +79,8 @@ class TrackmateTracker(CoordinatorEntity[TrackmateCoordinator], TrackerEntity,
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        self.async_on_remove(async_track_time_interval(
+            self.hass, self._tick, TICK))
         if self._last_latitude is not None:
             return
         # After a restart, start from where the bus was last seen.
@@ -114,7 +124,23 @@ class TrackmateTracker(CoordinatorEntity[TrackmateCoordinator], TrackerEntity,
             if d.get("last_update"):
                 self._last_attributes["trackmate_last_update"] = d["last_update"]
             self._last_attributes["trackmate_source"] = d.get("source", "unknown")
-        return dict(self._last_attributes)
+        attrs = dict(self._last_attributes)
+        minutes = self._minutes()
+        attrs["minutes_home"] = minutes
+        attrs["map_label"] = self._shown_label = map_label(self._vname, minutes)
+        return attrs
+
+    def _minutes(self) -> int | None:
+        eta = getattr(self.coordinator, "eta", None)
+        return None if eta is None else eta.minutes(self._vid, time.time())
+
+    @callback
+    def _tick(self, _now: Any) -> None:
+        # Keep the map label counting down between position updates.
+        if self._shown_label is None or not self.available:
+            return
+        if map_label(self._vname, self._minutes()) != self._shown_label:
+            self.async_write_ha_state()
 
     @property
     def available(self) -> bool:

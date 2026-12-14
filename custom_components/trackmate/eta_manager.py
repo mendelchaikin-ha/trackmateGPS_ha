@@ -94,3 +94,11 @@ class EtaManager:
 
     def trips(self, vid: str) -> int:
         return self.bus(vid).trips
+
+    def minutes(self, vid: str, now: float | None = None) -> int | None:
+        """Whole minutes until the bus reaches home, or None."""
+        now = time.time() if now is None else now
+        res = self.estimate(vid, now)
+        if res is None:
+            return None
+        return max(0, round((res[1] - now) / 60))

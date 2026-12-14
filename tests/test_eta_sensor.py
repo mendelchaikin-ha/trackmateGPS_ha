@@ -49,10 +49,13 @@ async def test_eta_sensor(hass):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    sensors = [s for s in hass.states.async_all("sensor")]
-    assert len(sensors) == 1, sensors
-    eid = sensors[0].entity_id
-    assert eid == "sensor.uly_bus_5_eta_home"
+    sensors = sorted(s.entity_id for s in hass.states.async_all("sensor"))
+    assert sensors == ["sensor.uly_bus_5_eta_home", "sensor.uly_bus_5_speed",
+                       "sensor.uly_bus_5_status"], sensors
+    eid = "sensor.uly_bus_5_eta_home"
+    tracker = "device_tracker.uly_bus_5_uly_bus_5"
+    assert hass.states.get(tracker).attributes["map_label"] == "5🚌"
+    assert hass.states.get(tracker).attributes["minutes_home"] is None
     assert hass.states.get(eid).state == "unknown"
 
     coord = hass.data[DOMAIN][entry.entry_id]["coordinator"]
@@ -71,6 +74,15 @@ async def test_eta_sensor(hass):
     assert st.attributes["method"] == "estimate"
     assert 3 <= int(st.state) <= 10, st.state
     assert st.attributes["unit_of_measurement"] == "min"
+    with patch("custom_components.trackmate.eta_manager.time.time",
+               return_value=t + 25 * 7), \
+         patch("custom_components.trackmate.device_tracker.time.time",
+               return_value=t + 25 * 7):
+        coord.async_set_updated_data(dict(state["v"]))
+        await hass.async_block_till_done()
+    tr = hass.states.get(tracker).attributes
+    assert tr["minutes_home"] == int(st.state)
+    assert tr["map_label"] == f"{st.state}m"
 
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

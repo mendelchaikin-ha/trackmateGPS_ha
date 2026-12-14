@@ -8,7 +8,7 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTime
+from homeassistant.const import UnitOfSpeed, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
@@ -16,7 +16,9 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_USERNAME, DOMAIN
+from .bus_entity import BusInfoEntity, setup_per_bus
 from .coordinator import TrackmateCoordinator
+from .status import STATUSES, bus_status
 
 TICK = timedelta(seconds=30)
 
@@ -25,22 +27,8 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator: TrackmateCoordinator = \
-        hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    known: set[str] = set()
-
-    @callback
-    def _check_new() -> None:
-        if not coordinator.data:
-            return
-        new = [TrackmateEtaSensor(coordinator, entry, vid, vd)
-               for vid, vd in coordinator.data.items() if vid not in known]
-        if new:
-            known.update(s.vid for s in new)
-            async_add_entities(new)
-
-    _check_new()
-    entry.async_on_unload(coordinator.async_add_listener(_check_new))
+    setup_per_bus(hass, entry, async_add_entities, [
+        TrackmateEtaSensor, TrackmateStatusSensor, TrackmateSpeedSensor])
 
 
 class TrackmateEtaSensor(CoordinatorEntity[TrackmateCoordinator], SensorEntity):
@@ -117,3 +105,44 @@ class TrackmateEtaSensor(CoordinatorEntity[TrackmateCoordinator], SensorEntity):
     def _tick(self, _now: Any) -> None:
         if self._minutes is not None and self._refresh():
             self.async_write_ha_state()
+
+
+class TrackmateStatusSensor(BusInfoEntity, SensorEntity):
+    """Moving, stopped, or offline (no report for 3 hours)."""
+
+    key = "status"
+    _attr_name = "Status"
+    _attr_icon = "mdi:bus-marker"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = STATUSES
+
+    def value(self, now: float) -> str | None:
+        return bus_status(self.speed, self.recorded, now)
+
+    @property
+    def native_value(self) -> str | None:
+        return self.value(time.time())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        last = (None if self.recorded is None else
+                dt_util.utc_from_timestamp(self.recorded).isoformat())
+        return {"last_report": last}
+
+
+class TrackmateSpeedSensor(BusInfoEntity, SensorEntity):
+    """The bus's speed from its last report."""
+
+    key = "speed"
+    _attr_name = "Speed"
+    _attr_icon = "mdi:speedometer"
+    _attr_device_class = SensorDeviceClass.SPEED
+    _attr_native_unit_of_measurement = UnitOfSpeed.MILES_PER_HOUR
+    _attr_suggested_display_precision = 0
+
+    def value(self, now: float) -> int | None:
+        return None if self.speed is None else round(self.speed)
+
+    @property
+    def native_value(self) -> int | None:
+        return self.value(time.time())
