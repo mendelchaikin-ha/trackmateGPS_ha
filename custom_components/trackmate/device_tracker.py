@@ -9,6 +9,7 @@ from homeassistant.components.device_tracker import SourceType, TrackerEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_USERNAME, DOMAIN
@@ -39,7 +40,8 @@ async def async_setup_entry(
     entry.async_on_unload(coordinator.async_add_listener(_check_new))
 
 
-class TrackmateTracker(CoordinatorEntity[TrackmateCoordinator], TrackerEntity):
+class TrackmateTracker(CoordinatorEntity[TrackmateCoordinator], TrackerEntity,
+                       RestoreEntity):
     """A single TrackmateGPS vehicle."""
 
     _attr_has_entity_name = True
@@ -62,10 +64,26 @@ class TrackmateTracker(CoordinatorEntity[TrackmateCoordinator], TrackerEntity):
             "via_device": (DOMAIN, f"account_{username}"),
         }
         
-        # ADDED: Cache last known position and attributes
+        # Last known position, kept when the server has none to send.
         self._last_latitude: float | None = vdata.get("latitude")
         self._last_longitude: float | None = vdata.get("longitude")
         self._last_attributes: dict[str, Any] = {}
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._last_latitude is not None:
+            return
+        # After a restart, start from where the bus was last seen.
+        if (last := await self.async_get_last_state()) is None:
+            return
+        lat = last.attributes.get("latitude")
+        lon = last.attributes.get("longitude")
+        if isinstance(lat, (int, float)) and isinstance(lon, (int, float)) \
+                and (lat, lon) != (0, 0):
+            self._last_latitude, self._last_longitude = float(lat), float(lon)
+            for k in ("speed", "heading", "trackmate_last_update"):
+                if k in last.attributes:
+                    self._last_attributes[k] = last.attributes[k]
 
     @property
     def _vd(self) -> dict[str, Any] | None:
@@ -77,44 +95,26 @@ class TrackmateTracker(CoordinatorEntity[TrackmateCoordinator], TrackerEntity):
 
     @property
     def latitude(self) -> float | None:
-        # CHANGED: Cache and return last known position
-        if d := self._vd:
-            if lat := d.get("latitude"):
-                self._last_latitude = lat
-                return lat
-        # Return cached position if current data unavailable
+        if (d := self._vd) and d.get("latitude") is not None:
+            self._last_latitude = d["latitude"]
         return self._last_latitude
 
     @property
     def longitude(self) -> float | None:
-        # CHANGED: Cache and return last known position
-        if d := self._vd:
-            if lon := d.get("longitude"):
-                self._last_longitude = lon
-                return lon
-        # Return cached position if current data unavailable
+        if (d := self._vd) and d.get("longitude") is not None:
+            self._last_longitude = d["longitude"]
         return self._last_longitude
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        attrs: dict[str, Any] = {}
         if d := self._vd:
-            # Update cache with current data
             for k in ("speed", "heading"):
                 if d.get(k) is not None:
-                    attrs[k] = d[k]
                     self._last_attributes[k] = d[k]
             if d.get("last_update"):
-                attrs["trackmate_last_update"] = d["last_update"]
                 self._last_attributes["trackmate_last_update"] = d["last_update"]
-            source = d.get("source", "unknown")
-            attrs["trackmate_source"] = source
-            self._last_attributes["trackmate_source"] = source
-        elif self._last_attributes:
-            # ADDED: Return cached attributes if current data unavailable
-            attrs = self._last_attributes.copy()
-        
-        return attrs
+            self._last_attributes["trackmate_source"] = d.get("source", "unknown")
+        return dict(self._last_attributes)
 
     @property
     def available(self) -> bool:
