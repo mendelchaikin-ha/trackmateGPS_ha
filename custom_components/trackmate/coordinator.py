@@ -26,6 +26,7 @@ from .api import (
     TrackmateConnectionError,
     TrackmateError,
 )
+from .eta_manager import EtaManager
 from .const import (
     CONF_SCAN_INTERVAL,
     CONF_SESSION_REFRESH,
@@ -55,6 +56,7 @@ class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             CONF_SESSION_REFRESH, DEFAULT_SESSION_REFRESH)
         self._last_poll_ok = 0.0
         self._listener: asyncio.Task | None = None
+        self.eta = EtaManager(hass, entry.entry_id)
 
         super().__init__(
             hass, _LOGGER, name=DOMAIN,
@@ -73,6 +75,7 @@ class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _push(self) -> None:
         data = self._filtered(self.client.vehicles())
         if data:
+            self.eta.ingest(data)
             self.async_set_updated_data(data)
 
     def _listener_healthy(self) -> bool:
@@ -159,4 +162,6 @@ class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except TrackmateError as e:
             raise UpdateFailed(str(e)) from e
         self._last_login = time.monotonic()
-        return self._filtered(vehicles)
+        data = self._filtered(vehicles)
+        self.eta.ingest(data)
+        return data

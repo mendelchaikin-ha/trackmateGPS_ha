@@ -40,6 +40,17 @@ TrackmateGPS is protected by Cloudflare. This integration uses [FlareSolverr](ht
 
 Just add the integration again for each account. Each gets its own config entry and set of `device_tracker` entities.
 
+## ETA home sensor
+
+Each vehicle also gets a `sensor.<vehicle>_eta_home` sensor: minutes until the bus reaches your home (the Home Assistant home location).
+
+- It learns from real trips. Every time a bus passes within 300 m of home, the positions from the 50 minutes before are saved, so the estimate uses how long that bus really takes from each spot at that time of day.
+- Until it has learned a trip, it gives a rough estimate from distance when the bus is within 6 km and heading toward home (attribute `method: estimate`). Learned estimates show `method: learned`.
+- Attributes: `arrives_at`, `method`, `distance_m`, `learned_trips`.
+- Learned trips are stored in `.storage/trackmate.eta.<entry_id>` and survive restarts. Nothing extra is polled; it uses the same live updates as the trackers.
+
+Use it in automations, for example a numeric state trigger when the ETA drops below 8 minutes.
+
 ## Options
 
 After setup, click **Configure** on the integration to adjust:
