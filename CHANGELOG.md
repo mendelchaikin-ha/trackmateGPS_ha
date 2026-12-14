@@ -5,6 +5,14 @@ All notable changes to the Trackmate GPS Home Assistant integration will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-14
+
+### Added
+- **Status sensor** for every vehicle: moving, stopped, or offline (no report for 3 hours).
+- **Speed sensor** for every vehicle, from its last report, in mph.
+- **Tracker quiet** problem sensor: on when a tracker stops reporting for 30 minutes after the bus was moving, or for 3 hours at any time.
+- Trackers now carry `minutes_home` and `map_label` attributes. `map_label` shows the minutes home (like `7m`) while there is an ETA and a short bus name (like `5🚌`) otherwise, for map cards with `label_mode: attribute`.
+
 ## [2.3.0] - 2026-12-14
 
 ### Added
