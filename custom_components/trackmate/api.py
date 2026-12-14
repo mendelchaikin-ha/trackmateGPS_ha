@@ -728,32 +728,3 @@ def _parse_motus(data: dict) -> dict[str, dict[str, Any]]:
                        name, la, lo, pt.get("Speed"))
 
     return vehicles
-
-                try:
-                    async with session.get(
-                        poll_url,
-                        headers=lp_headers,
-                        timeout=aiohttp.ClientTimeout(
-                            total=30, sock_read=25),
-                    ) as resp:
-                        text = await resp.text()
-                        _LOGGER.debug(
-                            "LP poll #%d -> %s (%d chars)",
-                            poll_attempt, resp.status,
-                            len(text))
-
-                        if resp.status != 200:
-                            continue
-                        if not text.strip():
-                            continue
-
-                        msg = json.loads(text)
-                        # Track message ID for next poll
-                        if msg.get("C"):
-                            msg_id = msg["C"]
-                        new_pts = _extract_signalr_points(
-                            msg)
-                        if new_pts:
-                            _LOGGER.debug(
-                                "  Poll #%d: %d points",
-                                poll_attempt, len(ne

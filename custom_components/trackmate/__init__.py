@@ -25,13 +25,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         password=entry.data[CONF_PASSWORD],
     )
     try:
+        _LOGGER.info("Trackmate: logging in for %s (this may take 30-60s)",
+                     entry.data[CONF_USERNAME])
         await client.login()
+        _LOGGER.info("Trackmate: login successful")
     except TrackmateConnectionError as e:
+        _LOGGER.warning("Trackmate: connection failed, will retry: %s", e)
         await client.close()
         raise ConfigEntryNotReady(str(e)) from e
     except TrackmateAuthError as e:
+        _LOGGER.error("Trackmate: auth failed: %s", e)
         await client.close()
         raise ConfigEntryAuthFailed(str(e)) from e
+    except Exception as e:
+        _LOGGER.exception("Trackmate: unexpected login error")
+        await client.close()
+        raise ConfigEntryNotReady(str(e)) from e
 
     coordinator = TrackmateCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
