@@ -62,7 +62,8 @@ def short_name(name: str) -> str:
 
 
 def map_label(name: str, minutes: int | None) -> str:
-    """What a map marker shows: minutes from home, else the short name."""
+    """What a map marker shows: "2 - 73min" with an ETA, else "2🚌"."""
+    short = short_name(name)
     if minutes is None:
-        return short_name(name)
-    return f"{minutes}m"
+        return short
+    return f"{short.removesuffix('🚌').strip()} - {minutes}min"

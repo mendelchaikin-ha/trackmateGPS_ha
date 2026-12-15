@@ -89,7 +89,7 @@ async def test_eta_sensor(hass):
         await hass.async_block_till_done()
     tr = hass.states.get(tracker).attributes
     assert tr["minutes_home"] == int(st.state)
-    assert tr["map_label"] == f"{st.state}m"
+    assert tr["map_label"] == f"5 - {st.state}min"
 
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
