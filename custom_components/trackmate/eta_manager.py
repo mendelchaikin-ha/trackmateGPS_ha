@@ -23,7 +23,8 @@ STALE_POSITION = 10 * 60  # ignore positions TrackMate recorded longer ago
 STALE_ESTIMATE = 15 * 60  # no ETA when the last fix is older than this
 REFEED_AFTER = 60  # re-add an unchanged position this often (a waiting bus)
 
-SEED_DAYS = 10  # days of recorder history a new model learns from
+SEED_DAYS = 21  # days of recorder history to learn from (as far as kept)
+SEED_VERSION = 2  # bump to read history again after a model change
 SEED_CHUNK = timedelta(hours=3)  # read history in small pieces (memory)
 SEED_DELAY = 90  # seconds after startup before reading history
 SEED_PAUSE = 1.0  # seconds between pieces
@@ -102,11 +103,11 @@ class EtaManager:
     # ── Learning from history ────────────────────────────────────────────
 
     def needs_history(self, vid: str) -> bool:
-        return not self.bus(vid).routes and vid not in self._seeding
+        return self.bus(vid).seeded < SEED_VERSION and vid not in self._seeding
 
     async def async_learn_from_history(self, vid: str, entity_id: str,
                                        name: str = "") -> None:
-        """Teach a bus with no routes from its tracker's recorder history.
+        """Teach a bus its routes from its tracker's recorder history.
 
         Runs once, in the background, a few hours of history at a time.
         """
@@ -133,11 +134,12 @@ class EtaManager:
                 start = stop
                 await asyncio.sleep(SEED_PAUSE)
             model.end_visit()
-            added = self.bus(vid).merge(model)
+            bus = self.bus(vid)
+            added = bus.merge(model)
+            bus.seeded = SEED_VERSION
             _LOGGER.info("Trackmate learned %d routes for %s from history",
                          added, name or vid)
-            if added:
-                self._store.async_delay_save(self._data, SAVE_DELAY)
+            self._store.async_delay_save(self._data, SAVE_DELAY)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - history is a bonus, never fatal

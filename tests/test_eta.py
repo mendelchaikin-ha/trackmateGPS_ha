@@ -213,11 +213,54 @@ def test_loads_old_cell_data():
 
 
 def test_max_routes():
+    """The newest MAX_ROUTES are kept for each kind of day."""
     bus = eta.BusEta(*HOME, TZ)
-    for i in range(eta.MAX_ROUTES + 5):
-        times, _ = _drive(bus, _straight(), _t(1, 7, 0) + i * 86400)
+    sunday = _learn_days(eta.BusEta(*HOME, TZ), _straight(), days=(6,))
+    bus.merge(sunday)
+    n, i = 0, 0
+    while n < eta.MAX_ROUTES + 5:
+        i += 1
+        start = _t(1, 7, 0) + i * 86400  # December 2, 2026 onwards
+        if datetime.fromtimestamp(start, TZ).weekday() > 3:
+            continue  # Monday to Thursday only
+        times, _ = _drive(bus, _straight(), start)
         _leave(bus, times[-1])
-    assert len(bus.routes) == eta.MAX_ROUTES
+        n += 1
+    kinds = [r.day for r in bus.routes]
+    assert kinds.count("wk") == eta.MAX_ROUTES
+    assert kinds.count("sun") == 1  # not pushed out by the weekdays
+
+
+def test_sunday_uses_only_sunday_routes():
+    """Sunday runs another schedule, so weekday routes are not used."""
+    bus = _learn_days(eta.BusEta(*HOME, TZ), _straight())  # Mon-Wed Dec 7-9
+    _drive(bus, _straight(), _t(13, 15, 30), upto=12)  # Sunday
+    assert bus.estimate() is None
+
+    bus = _learn_days(eta.BusEta(*HOME, TZ), _straight(), days=(6, 7, 8))
+    _drive(bus, _straight(), _t(13, 15, 30), upto=12)  # Sunday
+    est = bus.estimate()
+    assert est is not None and est.method == "route" and est.samples == 1
+
+
+def test_friday_uses_only_friday_routes():
+    bus = _learn_days(eta.BusEta(*HOME, TZ), _straight(), days=(4, 11), hh=12)
+    _drive(bus, _straight(), _t(17, 12, 0), upto=12)  # Thursday
+    assert bus.estimate() is None
+    _drive(bus, _straight(), _t(18, 12, 0), upto=12)  # Friday
+    est = bus.estimate()
+    assert est is not None and est.samples == 2
+    assert {r.day for r in bus.routes} == {"fri"}
+
+
+def test_seeded_is_stored():
+    bus = eta.BusEta(*HOME, TZ)
+    bus.seeded = 2
+    other = eta.BusEta(*HOME, TZ)
+    other.load(bus.to_dict())
+    assert other.seeded == 2
+    other.load({"routes": [], "trips": 3})
+    assert other.seeded == 0
 
 
 def test_merge_skips_known_routes():

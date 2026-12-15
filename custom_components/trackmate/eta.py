@@ -15,8 +15,10 @@ sets off.
 To estimate, the bus's position is placed on each learned route it is on,
 and the last few minutes of its trail must fit the same route in the same
 order, so a bus driving the other way, or on a street it only crosses later,
-does not count. Routes whose arrival time of day is far from now are left
-out. The answer is the median of the best fits, marked ``method: route``.
+does not count. Only routes from the same kind of day are used (Sunday,
+Friday, Saturday, or Monday to Thursday), since schools run different
+schedules on those days. Routes whose arrival time of day is far from now
+are left out. The answer is the median of the best fits, marked ``method: route``.
 
 When no learned route fits, there is no estimate, rather than a guess. A bus
 inside the radius with nothing that fits shows ``method: here``.
@@ -43,7 +45,7 @@ LOOKBACK = 50 * 60  # seconds of trail a route can reach back
 REVISIT = 15 * 60  # passes this close together count as one visit
 TRAIL_MAX = LOOKBACK + REVISIT + 5 * 60  # seconds of trail kept
 FAR = 2000.0  # metres away that end a visit at once
-MAX_ROUTES = 24  # routes kept per bus (newest win)
+MAX_ROUTES = 24  # routes kept per bus and kind of day (newest win)
 POINT_SPACING = 30.0  # metres between stored route points
 STOP_RADIUS = 40.0  # metres a waiting bus may drift
 LONG_WAIT = 8 * 60  # a wait this long starts a new route (bus parked)
@@ -64,6 +66,10 @@ K_ROUTES = 5
 WAIT_CHECK = 3 * 60  # seconds still before a bus counts as waiting
 MAX_WAIT = 60 * 60  # longest wait for the usual departure that is added
 HOLD = 120  # seconds an estimate keeps counting down through a brief misfit
+
+# Kind of day by weekday (Monday is 0). Schools run other schedules on Friday
+# and Sunday, so each kind of day learns and matches its own routes.
+DAY_KINDS = ("wk", "wk", "wk", "wk", "fri", "sat", "sun")
 
 
 def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -113,6 +119,7 @@ class Route:
 
     arrived: float
     tod: int
+    day: str
     rem: list[float]
     lat: list[float]
     lon: list[float]
@@ -147,6 +154,7 @@ class BusEta:
         self._kx = M_PER_DEG * math.cos(math.radians(home_lat))
         self.routes: list[Route] = []
         self.trips = 0
+        self.seeded = 0  # version of the history reading done for this bus
         self.last_arrival: float | None = None
         self.last_visit: float | None = None  # last time at the house
         self._trail: deque[Fix] = deque()
@@ -162,6 +170,21 @@ class BusEta:
         t = datetime.fromtimestamp(ts, self.tz)
         return t.hour * 60 + t.minute
 
+    def _day(self, ts: float) -> str:
+        """Kind of day: 'sun', 'fri', 'sat' or 'wk' (Monday to Thursday)."""
+        return DAY_KINDS[datetime.fromtimestamp(ts, self.tz).weekday()]
+
+    def _keep(self, routes: list[Route]) -> list[Route]:
+        """Newest MAX_ROUTES routes of each kind of day, oldest first."""
+        count: dict[str, int] = {}
+        kept = []
+        for r in sorted(routes, key=lambda r: r.arrived, reverse=True):
+            if count.get(r.day, 0) < MAX_ROUTES:
+                count[r.day] = count.get(r.day, 0) + 1
+                kept.append(r)
+        kept.reverse()
+        return kept
+
     def _sod(self, ts: float) -> int:
         t = datetime.fromtimestamp(ts, self.tz)
         return t.hour * 3600 + t.minute * 60 + t.second
@@ -170,12 +193,14 @@ class BusEta:
 
     def to_dict(self) -> dict[str, Any]:
         return {"routes": [r.to_list() for r in self.routes],
-                "trips": self.trips, "last_arrival": self.last_arrival}
+                "trips": self.trips, "last_arrival": self.last_arrival,
+                "seeded": self.seeded}
 
     def load(self, data: dict[str, Any] | None) -> None:
         if not data:
             return
         self.trips = int(data.get("trips") or 0)
+        self.seeded = int(data.get("seeded") or 0)
         self.last_arrival = data.get("last_arrival")
         routes = []
         for item in data.get("routes") or []:
@@ -186,11 +211,11 @@ class BusEta:
                 continue
             if len(pts) >= 2:
                 routes.append(self._route(arrived, pts))
-        self.routes = routes[-MAX_ROUTES:]
+        self.routes = self._keep(routes)
         self._cache = None
 
     def _route(self, arrived: float, pts: list[tuple[float, float, float]]) -> Route:
-        r = Route(arrived, self._tod(arrived), [p[0] for p in pts],
+        r = Route(arrived, self._tod(arrived), self._day(arrived), [p[0] for p in pts],
                   [p[1] for p in pts], [p[2] for p in pts])
         r.place(self._xy)
         return r
@@ -202,7 +227,7 @@ class BusEta:
                if all(abs(r.arrived - a) > 120 for a in have)]
         if not new:
             return 0
-        self.routes = sorted(self.routes + new, key=lambda r: r.arrived)[-MAX_ROUTES:]
+        self.routes = self._keep(self.routes + new)
         self.trips += len(new)
         latest = max(r.arrived for r in self.routes)
         if self.last_arrival is None or latest > self.last_arrival:
@@ -292,8 +317,7 @@ class BusEta:
 
         route = self._route(arrived, [(max(0.0, arrived - p[0]), p[3], p[4])
                                       for p in pts])
-        self.routes.append(route)
-        del self.routes[:-MAX_ROUTES]
+        self.routes = self._keep(self.routes + [route])
         self.trips += 1
         self.last_arrival = arrived
         self._cache = None
@@ -319,7 +343,10 @@ class BusEta:
         recent = self._recent(cur)
         waiting = self._waiting(cur)
         fits: list[tuple[float, float]] = []
+        day = self._day(cur.ts)
         for route in self.routes:
+            if route.day != day:
+                continue  # another kind of day runs another schedule
             m = self._fit(route, cur, recent)
             if m is None:
                 continue
