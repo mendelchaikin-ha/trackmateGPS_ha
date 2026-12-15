@@ -44,12 +44,15 @@ Just add the integration again for each account. Each gets its own config entry 
 
 Each vehicle also gets a `sensor.<vehicle>_eta_home` sensor: minutes until the bus reaches your home (the Home Assistant home location).
 
-- It learns from real trips. Every time a bus passes within 300 m of home, the positions from the 50 minutes before are saved, so the estimate uses how long that bus really takes from each spot at that time of day.
-- Until it has learned a trip, it gives a rough estimate from distance when the bus is within 6 km and heading toward home (attribute `method: estimate`). Learned estimates show `method: learned`.
+- It follows the bus's own routes. Every time a bus passes within 300 m of home, the path it drove there (up to 50 minutes, starting when it set off after a long wait) is saved in order, with how many seconds were left at each point. A bus that loops out of the 300 m circle and back within 15 minutes counts as one visit, at its closest point.
+- To estimate, the bus's position is placed on each learned route, and its last few minutes of driving must fit that route in the same order. So a bus that passes a few blocks away early in its run, or drives the other way down the same street, is not mistaken for one that is about to arrive. Routes that usually arrive at a very different time of day are left out. Estimates show `method: route`.
+- A bus parked where a route usually starts counts the wait until the time it usually leaves.
+- With no route that fits, there is no estimate (the sensor is unknown), rather than a guess from distance. Inside the 300 m circle with no route that fits, it shows 0 with `method: here`. Right after the bus passes the house and drives away, the sensor is unknown until it is on its way back.
+- On first start of this version, a bus with no learned routes learns them from the last 10 days of its tracker's recorder history, in the background, a few hours of history at a time.
 - Attributes: `arrives_at`, `method`, `distance_m`, `learned_trips`.
-- Learned trips are stored in `.storage/trackmate.eta.<entry_id>` and survive restarts. Nothing extra is polled; it uses the same live updates as the trackers.
+- Learned routes are stored in `.storage/trackmate.eta.<entry_id>` and survive restarts. Nothing extra is polled; it uses the same live updates as the trackers.
 
-Use it in automations, for example a numeric state trigger when the ETA drops below 8 minutes.
+Use it in automations, for example a numeric state trigger when the ETA drops below 8 minutes. Adding `for: 45 seconds` to the trigger ignores a single odd reading.
 
 ## Bus status sensors
 

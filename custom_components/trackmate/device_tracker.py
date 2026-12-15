@@ -56,6 +56,7 @@ class TrackmateTracker(CoordinatorEntity[TrackmateCoordinator], TrackerEntity,
                  entry: ConfigEntry, vid: str, vdata: dict[str, Any]) -> None:
         super().__init__(coordinator)
         self._vid = vid
+        self._entry = entry
         username = entry.data.get(CONF_USERNAME, "default")
         vname = vdata.get("name", vid)
 
@@ -81,6 +82,15 @@ class TrackmateTracker(CoordinatorEntity[TrackmateCoordinator], TrackerEntity,
         await super().async_added_to_hass()
         self.async_on_remove(async_track_time_interval(
             self.hass, self._tick, TICK))
+        eta = getattr(self.coordinator, "eta", None)
+        if eta is not None and eta.needs_history(self._vid):
+            # A bus with no learned routes yet learns them from the last
+            # days of its own history, in the background.
+            self._entry.async_create_background_task(
+                self.hass,
+                eta.async_learn_from_history(self._vid, self.entity_id,
+                                             self._vname),
+                f"trackmate_history_{self._vid}")
         if self._last_latitude is not None:
             return
         # After a restart, start from where the bus was last seen.
