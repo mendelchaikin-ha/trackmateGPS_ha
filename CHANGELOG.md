@@ -5,6 +5,16 @@ All notable changes to the Trackmate GPS Home Assistant integration will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] - 2026-12-15
+
+### Added
+- **"Usually here" while a bus is parked.** With no learned route that fits, a bus that is not moving now shows the time it usually reaches the house on this kind of day, marked `method: usual`. It covers a bus parked somewhere new or sending only its half-hourly heartbeat. It shows from 2 hours before the usual arrival until 30 minutes after it (a late bus reads 0), and not once that run has already passed the house.
+- As soon as the bus moves, the usual time stops: a fitting route gives `method: route`, and otherwise the ETA is unknown, as before.
+
+### Changed
+- The ETA sensor recomputes every 30 seconds even with no estimate, so a usual arrival appears and counts down without waiting for a new position.
+- `distance_m` is left out when there is no position to measure from.
+
 ## [2.6.0] - 2026-12-15
 
 ### Changed
