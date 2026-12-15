@@ -5,6 +5,13 @@ All notable changes to the Trackmate GPS Home Assistant integration will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2026-12-15
+
+### Changed
+- **Each kind of day learns its own routes.** Schools run other schedules on Sunday and Friday, so the ETA now uses only routes learned on the same kind of day: Sunday, Friday, Saturday, or Monday to Thursday. A Sunday ETA comes only from earlier Sundays.
+- Up to 24 routes are kept for each kind of day, so a busy week does not push out the Sunday and Friday routes.
+- History is read once more after this update, from the last 21 days (as far as the recorder keeps), so Fridays and Sundays already driven are learned. Routes already known are not added twice.
+
 ## [2.5.0] - 2026-12-15
 
 ### Changed
