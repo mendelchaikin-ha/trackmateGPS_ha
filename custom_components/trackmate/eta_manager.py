@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -22,6 +23,11 @@ STALE_POSITION = 10 * 60  # ignore positions TrackMate recorded longer ago
 STALE_ESTIMATE = 15 * 60  # no ETA when the last fix is older than this
 REFEED_AFTER = 60  # re-add an unchanged position this often (a waiting bus)
 
+SEED_DAYS = 10  # days of recorder history a new model learns from
+SEED_CHUNK = timedelta(hours=3)  # read history in small pieces (memory)
+SEED_DELAY = 90  # seconds after startup before reading history
+SEED_PAUSE = 1.0  # seconds between pieces
+
 
 class EtaManager:
     """Feeds vehicle positions to their BusEta models."""
@@ -34,6 +40,7 @@ class EtaManager:
         self._saved: dict[str, Any] = {}
         self._buses: dict[str, BusEta] = {}
         self._fed: dict[str, tuple[tuple[Any, ...], float]] = {}
+        self._seeding: set[str] = set()
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -91,6 +98,75 @@ class EtaManager:
         if est is None:
             return None
         return est, bus.last_fix + est.seconds
+
+    # ── Learning from history ────────────────────────────────────────────
+
+    def needs_history(self, vid: str) -> bool:
+        return not self.bus(vid).routes and vid not in self._seeding
+
+    async def async_learn_from_history(self, vid: str, entity_id: str,
+                                       name: str = "") -> None:
+        """Teach a bus with no routes from its tracker's recorder history.
+
+        Runs once, in the background, a few hours of history at a time.
+        """
+        if not self.needs_history(vid):
+            return
+        self._seeding.add(vid)
+        try:
+            from homeassistant.components.recorder import get_instance
+        except ImportError:
+            return
+        try:
+            await asyncio.sleep(SEED_DELAY)
+            recorder = get_instance(self.hass)
+            model = BusEta(self.hass.config.latitude,
+                           self.hass.config.longitude, self._tz)
+            end = dt_util.utcnow()
+            start = end - timedelta(days=SEED_DAYS)
+            while start < end:
+                stop = min(start + SEED_CHUNK, end)
+                rows = await recorder.async_add_executor_job(
+                    self._read_history, entity_id, start, stop)
+                for ts, lat, lon in rows:
+                    model.update(ts, lat, lon)
+                start = stop
+                await asyncio.sleep(SEED_PAUSE)
+            model.end_visit()
+            added = self.bus(vid).merge(model)
+            _LOGGER.info("Trackmate learned %d routes for %s from history",
+                         added, name or vid)
+            if added:
+                self._store.async_delay_save(self._data, SAVE_DELAY)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - history is a bonus, never fatal
+            _LOGGER.warning("Trackmate could not read history for %s",
+                            name or vid, exc_info=True)
+        finally:
+            self._seeding.discard(vid)
+
+    def _read_history(self, entity_id: str, start: datetime, end: datetime
+                      ) -> list[tuple[float, float, float]]:
+        """Positions (epoch, lat, lon) of one tracker. Runs in the recorder."""
+        from homeassistant.components.recorder import history
+
+        states = history.state_changes_during_period(
+            self.hass, start, end, entity_id,
+            include_start_time_state=False).get(entity_id, [])
+        out: list[tuple[float, float, float]] = []
+        for st in states:
+            attrs = st.attributes
+            lat, lon = attrs.get("latitude"), attrs.get("longitude")
+            if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)) \
+                    or not lat or not lon:
+                continue
+            ts = st.last_updated.timestamp()
+            recorded = parse_record_time(attrs.get("trackmate_last_update"), self._tz)
+            if recorded is not None and ts - recorded > STALE_POSITION:
+                continue  # an old position repeated, as when live updates ingest
+            out.append((ts, float(lat), float(lon)))
+        return out
 
     def trips(self, vid: str) -> int:
         return self.bus(vid).trips

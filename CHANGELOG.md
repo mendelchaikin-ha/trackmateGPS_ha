@@ -5,6 +5,17 @@ All notable changes to the Trackmate GPS Home Assistant integration will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-15
+
+### Changed
+- **ETA home follows the bus's route.** Each bus now learns the routes it actually drives to the house, in order, and places the bus on them, checking that its last few minutes of driving fit the same route. A bus that passes a few blocks away early in its run no longer reads as a few minutes from home.
+- The distance-based guess is gone: with no learned route that fits, the ETA is unknown.
+- A bus parked where its route starts counts the wait until it usually leaves.
+- Passes in and out of the 300 m circle within 15 minutes count as one visit; the sensor is unknown right after the bus has passed the house.
+
+### Added
+- A bus with no learned routes learns them from the last 10 days of recorder history on startup, in the background.
+
 ## [2.4.0] - 2026-12-14
 
 ### Added

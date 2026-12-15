@@ -8,6 +8,7 @@
   "issue_tracker": "https://github.com/mendelchaikin-ha/trackmateGPS_ha/issues",
   "requirements": [],
   "dependencies": [],
-  "version": "2.4.0",
+  "after_dependencies": ["recorder"],
+  "version": "2.5.0",
   "integration_type": "hub"
 }

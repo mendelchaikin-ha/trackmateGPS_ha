@@ -59,8 +59,14 @@ async def test_eta_sensor(hass):
     assert hass.states.get(eid).state == "unknown"
 
     coord = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    # Drive toward home: the fallback estimate should appear.
+    # First the bus drives south past the house: that is a learned route.
     t = time.time() + 10
+    for i in range(40):
+        coord.eta.ingest(_veh(HOME[0] + 0.02 - 0.001 * i, HOME[1]),
+                         now=t + 25 * i)
+    assert coord.eta.trips("bus5") == 1
+    # A day later it drives the same way: the estimate follows that route.
+    t += 86400
     for i in range(8):
         state["v"] = _veh(HOME[0] + 0.02 - 0.001 * i, HOME[1])
         coord.eta.ingest(state["v"], now=t + 25 * i)
@@ -71,8 +77,9 @@ async def test_eta_sensor(hass):
         coord.async_set_updated_data(state["v"])
         await hass.async_block_till_done()
     st = hass.states.get(eid)
-    assert st.attributes["method"] == "estimate"
-    assert 3 <= int(st.state) <= 10, st.state
+    assert st.attributes["method"] == "route"
+    # Closest to the house at step 20; now at step 7: 13 steps of 25 s.
+    assert 5 <= int(st.state) <= 6, st.state
     assert st.attributes["unit_of_measurement"] == "min"
     with patch("custom_components.trackmate.eta_manager.time.time",
                return_value=t + 25 * 7), \
