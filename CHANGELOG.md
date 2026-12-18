@@ -5,6 +5,11 @@ All notable changes to the Trackmate GPS Home Assistant integration will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.1] - 2026-12-18
+
+### Fixed
+- **Buses that have not moved yet show up again.** TrackMate's new page writes its vehicle list with differently escaped quotes, so the list read as empty. An account whose buses had not reported since the update (such as one with every bus parked) then had no buses at all. TrackMate now reads the list in both the old and the new format.
+
 ## [2.7.0] - 2026-12-18
 
 ### Fixed

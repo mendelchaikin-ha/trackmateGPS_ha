@@ -25,7 +25,6 @@ RS = "\x1e"
 PAGE = ('<script>var allUserVehicles = "[{\\u0022Id\\u0022:11,'
         '\\u0022AssetName\\u0022:\\u0022Bus A\\u0022},{\\u0022Id\\u0022:22,'
         '\\u0022AssetName\\u0022:\\u0022Bus B\\u0022}]";</script>')
-PAGE = PAGE.replace("\\u0022", '\\"')
 
 
 def _pt(aid, lat, lng, speed=0, when="12/18/26 09:00 AM"):
@@ -209,3 +208,19 @@ async def test_reconnect_closes_old_socket(site, client):
     client.reset_live()
     await client.connect_live()
     assert first.closed and client.live
+
+
+NEW_PAGE = ('<script>var allUserVehicles = "[{\\u0022Id\\u0022:11,'
+            '\\u0022AssetName\\u0022:\\u0022Bus A \\ud83d\\ude8c\\u0022},'
+            '{\\u0022Id\\u0022:22,\\u0022AssetName\\u0022:'
+            '\\u0022Bus B\\u0022}]";</script>')
+
+
+@pytest.mark.parametrize("page", [NEW_PAGE, NEW_PAGE.replace(
+    "\\u0022", '\\"')], ids=["unicode-escaped", "backslash-escaped"])
+def test_vehicle_list_reads_both_page_formats(page):
+    """TrackMate's Dec 2026 page escapes quotes as \\u0022, not \\"."""
+    assets = api._parse_asset_list(page)
+    assert set(assets) == {"11", "22"}
+    assert assets["22"]["name"] == "Bus B"
+    assert assets["11"]["asset_id"] == 11

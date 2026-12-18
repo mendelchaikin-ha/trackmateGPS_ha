@@ -714,7 +714,10 @@ def _parse_asset_list(page_html: str) -> dict[str, dict[str, Any]]:
     if not m:
         return {}
     try:
-        asset_list = json.loads(m.group(1).replace('\\"', '"'))
+        # The list sits inside a JavaScript string, with its quotes escaped
+        # as \" on the old page and as \u0022 since TrackMate's Dec 2026
+        # update. Reading it as a JSON string undoes either escape.
+        asset_list = json.loads(json.loads(f'"{m.group(1)}"'))
     except json.JSONDecodeError as e:
         _LOGGER.debug("Vehicle list parse failed: %s", e)
         return {}
