@@ -5,7 +5,7 @@ All notable changes to the Trackmate GPS Home Assistant integration will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.7.0] - 2026-12-15
+## [2.7.3] - 2026-12-18
 
 ### Added
 - **"Usually here" while a bus is parked.** With no learned route that fits, a bus that is not moving now shows the time it usually reaches the house on this kind of day, marked `method: usual`. It covers a bus parked somewhere new or sending only its half-hourly heartbeat. It shows from 2 hours before the usual arrival until 30 minutes after it (a late bus reads 0), and not once that run has already passed the house.
@@ -14,6 +14,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - The ETA sensor recomputes every 30 seconds even with no estimate, so a usual arrival appears and counts down without waiting for a new position.
 - `distance_m` is left out when there is no position to measure from.
+
+## [2.7.2] - 2026-12-18
+
+### Changed
+- `map_label` keeps the bus number next to the minutes: `2 - 73min` while there is an ETA, `2🚌` otherwise, so map markers still say which bus is which.
+
+### Fixed
+- Right after the Home Assistant machine itself reboots, a stopped live connection could look healthy for a few minutes, so the restart of a stuck connection waited. It is now checked from the start.
+
+## [2.7.1] - 2026-12-18
+
+### Fixed
+- **Buses that have not moved yet show up again.** TrackMate's new page writes its vehicle list with differently escaped quotes, so the list read as empty. An account whose buses had not reported since the update (such as one with every bus parked) then had no buses at all. TrackMate now reads the list in both the old and the new format.
+
+## [2.7.0] - 2026-12-18
+
+### Fixed
+- **Live bus positions work again.** On Dec 17, 2026 TrackMate moved its live updates to a newer kind of connection (ASP.NET Core SignalR), and the old address stopped answering, so every bus went unavailable. TrackMate now connects the new way, over one WebSocket, and still gets each position as soon as the site sends it.
+- When it connects, it reads every bus's latest position once, since the new connection only sends changes. It reads them again every 5 minutes in case a change was missed.
+
+### Changed
+- **A stuck connection restarts by itself.** If the background listener stops, or makes no progress for 10 minutes, the regular refresh starts a new one.
+- While reconnecting keeps failing, a warning is logged again when the error changes and every 30 minutes, and once more when the connection is back, so an outage shows in the log.
 
 ## [2.6.0] - 2026-12-15
 

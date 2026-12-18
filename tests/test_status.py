@@ -36,8 +36,10 @@ def test_labels():
     assert short_name("2🚌 - 054120082857") == "2🚌"
     assert short_name("BCM") == "BCM"
     assert map_label("ULY BUS 5 - 054122106874", None) == "5🚌"
-    assert map_label("ULY BUS 5 - 054122106874", 7) == "7m"
-    assert map_label("ULY BUS 5", 0) == "0m"
+    assert map_label("ULY BUS 5 - 054122106874", 7) == "5 - 7min"
+    assert map_label("ULY BUS 5", 0) == "5 - 0min"
+    assert map_label("2🚌 - 054120082857", 73) == "2 - 73min"
+    assert map_label("BCM", 4) == "BCM - 4min"
 
 
 @pytest.fixture(autouse=True)
