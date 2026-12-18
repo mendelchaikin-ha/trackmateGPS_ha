@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from datetime import timedelta
 from typing import Any
@@ -62,7 +63,9 @@ class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_login = time.monotonic()
         self._refresh_mins = entry.options.get(
             CONF_SESSION_REFRESH, DEFAULT_SESSION_REFRESH)
-        self._last_poll_ok = 0.0
+        # No poll has succeeded yet. Not 0.0: the clock counts from boot, so
+        # 0.0 reads as "just now" for the first minutes after a reboot.
+        self._last_poll_ok = -math.inf
         self._last_activity = 0.0
         self._last_latest = time.monotonic()
         self._listener: asyncio.Task | None = None
