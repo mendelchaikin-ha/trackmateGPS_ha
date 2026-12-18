@@ -5,6 +5,16 @@ All notable changes to the Trackmate GPS Home Assistant integration will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] - 2026-12-18
+
+### Fixed
+- **Live bus positions work again.** On Dec 17, 2026 TrackMate moved its live updates to a newer kind of connection (ASP.NET Core SignalR), and the old address stopped answering, so every bus went unavailable. TrackMate now connects the new way, over one WebSocket, and still gets each position as soon as the site sends it.
+- When it connects, it reads every bus's latest position once, since the new connection only sends changes. It reads them again every 5 minutes in case a change was missed.
+
+### Changed
+- **A stuck connection restarts by itself.** If the background listener stops, or makes no progress for 10 minutes, the regular refresh starts a new one.
+- While reconnecting keeps failing, a warning is logged again when the error changes and every 30 minutes, and once more when the connection is back, so an outage shows in the log.
+
 ## [2.6.0] - 2026-12-15
 
 ### Changed

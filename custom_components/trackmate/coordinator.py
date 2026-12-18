@@ -2,8 +2,9 @@
 
 A background listener keeps one SignalR connection open and pushes each
 batch of positions to Home Assistant as it arrives. The coordinator's
-regular refresh is only a safety net: while the listener is healthy it
-returns the positions already held, without any network traffic.
+regular refresh is a safety net: while the listener is healthy it returns
+the positions already held, without any network traffic, and when the
+listener has stopped or hung it starts a new one.
 """
 
 from __future__ import annotations
@@ -43,6 +44,13 @@ _BACKOFF_START = 5
 _BACKOFF_MAX = 300
 # The listener counts as healthy if a poll finished this recently.
 _HEALTHY_WITHIN = POLL_TIMEOUT + 30
+# A listener that makes no progress for this long is stuck and restarted.
+_STUCK_AFTER = 10 * 60
+# Read every vehicle's latest position over HTTP this often, in case a
+# push was missed.
+_LATEST_EVERY = 5 * 60
+# While reconnecting fails, repeat the warning this often.
+_WARN_EVERY = 30 * 60
 
 
 class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -55,6 +63,8 @@ class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._refresh_mins = entry.options.get(
             CONF_SESSION_REFRESH, DEFAULT_SESSION_REFRESH)
         self._last_poll_ok = 0.0
+        self._last_activity = 0.0
+        self._last_latest = time.monotonic()
         self._listener: asyncio.Task | None = None
         self.eta = EtaManager(hass, entry.entry_id)
 
@@ -86,15 +96,48 @@ class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Start (or restart) the background listener."""
         if self._listener is not None and not self._listener.done():
             return
+        self._last_activity = time.monotonic()
         self._listener = self.entry.async_create_background_task(
             self.hass, self._listen(), name=f"{DOMAIN} live positions")
+
+    def _listener_stuck(self) -> bool:
+        """True when a running listener has made no progress for too long.
+
+        Each pass of the listener loop (a poll, a reconnect try, a backoff
+        wait) marks progress, and none of them can take 10 minutes.
+        """
+        if self._listener is None or self._listener.done():
+            return False
+        return time.monotonic() - self._last_activity > _STUCK_AFTER
+
+    def _watchdog(self) -> None:
+        """Restart a listener that stopped or hung."""
+        if self._listener is not None and self._listener.done():
+            if not self._listener.cancelled() and self._listener.exception():
+                _LOGGER.warning("Trackmate listener stopped (%s), restarting",
+                                self._listener.exception())
+            else:
+                _LOGGER.debug("Restarting Trackmate listener")
+            self.start_listener()
+        elif self._listener_stuck():
+            _LOGGER.warning(
+                "Trackmate listener made no progress for %d minutes, "
+                "restarting it", _STUCK_AFTER // 60)
+            self._listener.cancel()
+            self.client.reset_live()
+            self._listener = None
+            self.start_listener()
 
     # ── Background listener ───────────────────────────────────────────────
 
     async def _listen(self) -> None:
         backoff = _BACKOFF_START
         failing = False
+        failures = 0
+        last_warned = 0.0
+        last_error = ""
         while True:
+            self._last_activity = time.monotonic()
             try:
                 if (time.monotonic() - self._last_login) / 60 > self._refresh_mins:
                     # Periodic fresh login, as before the rework.
@@ -103,14 +146,28 @@ class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._last_login = time.monotonic()
                 if not self.client.live:
                     await self.client.connect_live()
+                    self._last_latest = time.monotonic()
                     self._push()
+                elif time.monotonic() - self._last_latest > _LATEST_EVERY:
+                    self._last_latest = time.monotonic()
+                    try:
+                        if await self.client.fetch_latest():
+                            self._push()
+                    except TrackmateConnectionError as e:
+                        _LOGGER.debug("Latest positions check failed: %s", e)
+                        if not self.client.logged_in:
+                            raise
 
                 started = time.monotonic()
                 new = await self.client.poll_live()
                 self._last_poll_ok = time.monotonic()
                 if failing:
-                    _LOGGER.info("Trackmate live connection restored")
+                    _LOGGER.warning(
+                        "Trackmate live connection restored after %d "
+                        "failed tries", failures)
                     failing = False
+                    failures = 0
+                    last_error = ""
                 backoff = _BACKOFF_START
                 if new:
                     self._push()
@@ -127,12 +184,21 @@ class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return
             except TrackmateError as e:
                 self.client.reset_live()
-                if failing:
-                    _LOGGER.debug("Trackmate reconnect failed: %s", e)
-                else:
+                failures += 1
+                now = time.monotonic()
+                if not failing:
                     _LOGGER.warning(
                         "Trackmate live connection lost, reconnecting: %s", e)
                     failing = True
+                    last_warned = now
+                elif str(e) != last_error or now - last_warned > _WARN_EVERY:
+                    _LOGGER.warning(
+                        "Trackmate still cannot reconnect after %d tries: %s",
+                        failures, e)
+                    last_warned = now
+                else:
+                    _LOGGER.debug("Trackmate reconnect failed: %s", e)
+                last_error = str(e)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, _BACKOFF_MAX)
             except Exception:  # noqa: BLE001
@@ -148,10 +214,9 @@ class TrackmateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return self._filtered(self.client.vehicles())
 
         if self.data:
-            # The listener reconnects by itself; keep the last positions.
-            if self._listener is not None and self._listener.done():
-                _LOGGER.debug("Restarting Trackmate listener")
-                self.start_listener()
+            # The listener reconnects by itself; keep the last positions
+            # and restart it if it stopped or hung.
+            self._watchdog()
             return self.data
 
         # First refresh: open the connection and get every vehicle.

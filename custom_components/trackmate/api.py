@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -15,10 +16,18 @@ from .const import BASE_URL, LOGIN_URL, MAP_URL
 
 _LOGGER = logging.getLogger(__name__)
 
-TRACKING_URL = f"{BASE_URL}/en-US/Tracking/GetLatestPositions"
-# How long a poll may wait for a push before the connection is
-# treated as dead. SignalR answers an idle long poll within ~110 s.
-POLL_TIMEOUT = 150
+TRACKING_PAGE_URL = f"{BASE_URL}/en/Tracking"
+LATEST_URL = f"{BASE_URL}/en/Tracking/GetLatestPositionsForUser"
+HUB_URL = f"{BASE_URL}/signalr/trackingUpdates"
+# SignalR's record separator ends every hub frame.
+RS = "\x1e"
+PING_FRAME = json.dumps({"type": 6}) + RS
+# The server pings every 15 s; the client pings back on the same beat.
+PING_INTERVAL = 15
+# With no message at all for this long the connection counts as dead.
+POLL_TIMEOUT = 60
+HANDSHAKE_TIMEOUT = 15
+POSITION_TARGETS = {"updatepositions", "updatebatchpositions"}
 
 
 class TrackmateError(Exception):
@@ -52,10 +61,11 @@ class TrackmateClient:
         self._use_flaresolverr: bool = False
         # Live SignalR connection state
         self._connect_lock = asyncio.Lock()
-        self._lp_base: dict[str, str] | None = None
-        self._lp_headers: dict[str, str] = {}
-        self._msg_id: str | None = None
-        self._groups_token: str | None = None
+        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._stale_ws: list[aiohttp.ClientWebSocketResponse] = []
+        self._ws_buffer: str = ""
+        self._last_rx: float = 0.0
+        self._last_tx: float = 0.0
         self._points: dict[Any, dict] = {}
         self._assets: dict[str, dict[str, Any]] = {}
 
@@ -324,63 +334,50 @@ class TrackmateClient:
 
     # ── Live SignalR connection ───────────────────────────────────────────
     #
-    # One SignalR long-poll connection stays open for as long as the
-    # integration runs. The tracking page is downloaded and the connection
-    # negotiated only when (re)connecting; after that each poll simply
-    # waits for the server to push the next batch of positions.
+    # TrackMate's site runs ASP.NET Core SignalR (since Dec 17, 2026).
+    # One WebSocket to the trackingUpdates hub stays open for as long as
+    # the integration runs. When it opens, the latest position of every
+    # vehicle is read once over HTTP, because the hub only pushes changes.
+    # The server pings every 15 s; the client pings back on the same beat.
 
     @property
     def live(self) -> bool:
-        """True while a SignalR connection is open."""
-        return self._lp_base is not None
+        """True while a hub connection is open."""
+        return self._ws is not None and not self._ws.closed
 
     def reset_live(self) -> None:
-        """Forget the current connection (without telling the server)."""
-        self._lp_base = None
-        self._msg_id = None
-        self._groups_token = None
+        """Forget the current connection; it is closed on the next connect."""
+        if self._ws is not None:
+            self._stale_ws.append(self._ws)
+        self._ws = None
+        self._ws_buffer = ""
 
-    def _lp_url(self, endpoint: str,
-                extra: dict[str, str] | None = None) -> str:
-        params = dict(self._lp_base or {})
-        if extra:
-            params.update(extra)
-        return (f"{BASE_URL}/signalr/{endpoint}?"
-                + "&".join(f"{k}={quote(str(v))}"
-                           for k, v in params.items()))
+    async def _close_stale(self) -> None:
+        while self._stale_ws:
+            ws = self._stale_ws.pop()
+            if ws.closed:
+                continue
+            try:
+                await asyncio.wait_for(ws.close(), 5)
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+                _LOGGER.debug("Hub close error: %s", e)
 
     async def _abort_live(self) -> None:
-        """Tell the server to drop the current connection, best effort."""
-        if self._lp_base is None:
-            return
-        url = self._lp_url("abort")
+        """Close the current connection, best effort."""
         self.reset_live()
-        if self._http is None or self._http.closed:
-            return
-        try:
-            async with self._http.post(
-                url, headers=self._lp_headers,
-                timeout=aiohttp.ClientTimeout(total=5),
-            ) as resp:
-                _LOGGER.debug("SignalR abort -> %s", resp.status)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-            _LOGGER.debug("SignalR abort error: %s", e)
+        await self._close_stale()
 
     async def disconnect_live(self) -> None:
         """Close the current connection, if any."""
         await self._abort_live()
 
-    def _merge(self, msg: dict) -> bool:
-        """Store a SignalR message's state and points. True if new points."""
-        if msg.get("C"):
-            self._msg_id = msg["C"]
-        if msg.get("G"):
-            self._groups_token = msg["G"]
-        pts = _extract_signalr_points(msg)
+    def _store_points(self, pts: list[dict]) -> bool:
+        stored = False
         for pt in pts:
             if isinstance(pt, dict):
                 self._points[pt.get("IdAsset", 0)] = pt
-        return bool(pts)
+                stored = True
+        return stored
 
     def vehicles(self) -> dict[str, dict[str, Any]]:
         """Every vehicle on the account, with its latest known position.
@@ -412,19 +409,67 @@ class TrackmateClient:
             if not self._logged_in:
                 await self.login()
             await self._open_live()
-            if self.live:
-                _LOGGER.debug("SignalR connection open, %d vehicles",
-                              len(self._points))
+            _LOGGER.debug("Hub connection open, %d vehicles",
+                          len(self._points))
             return self.vehicles()
+
+    def _xhr_headers(self) -> dict[str, str]:
+        return {
+            "User-Agent": self._user_agent,
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "X-Requested-With": "XMLHttpRequest",
+            "Origin": BASE_URL,
+            "Referer": TRACKING_PAGE_URL,
+        }
+
+    async def fetch_latest(self) -> bool:
+        """Read every vehicle's latest position over HTTP.
+
+        Returns True when positions came back. Raises TrackmateAuthError
+        style session loss as TrackmateConnectionError with the login flag
+        cleared, so the caller logs in again.
+        """
+        session = await self._ensure_http()
+        try:
+            async with session.post(
+                LATEST_URL, headers=self._xhr_headers(), data=b"",
+                timeout=aiohttp.ClientTimeout(total=20),
+                allow_redirects=True,
+            ) as resp:
+                text = await resp.text()
+                status = resp.status
+                final_url = str(resp.url).lower()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            raise TrackmateConnectionError(
+                f"Latest positions error: {e}") from e
+        if "login" in final_url or (
+                "login" in text[:2000].lower()
+                and not text.lstrip().startswith("{")):
+            self._logged_in = False
+            raise TrackmateConnectionError("Session expired")
+        if status != 200:
+            raise TrackmateConnectionError(
+                f"Latest positions -> {status}")
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise TrackmateConnectionError(
+                f"Latest positions bad JSON: {e}") from e
+        if not isinstance(data, dict) or data.get("ErrorCode") != 200:
+            code = data.get("ErrorCode") if isinstance(data, dict) else None
+            raise TrackmateConnectionError(
+                f"Latest positions error code {code}")
+        motus = data.get("MotusObject")
+        return self._store_points(_points_from_motus(motus))
 
     async def _open_live(self, _retried: bool = False) -> None:
         session = await self._ensure_http()
-        tracking_page_url = f"{BASE_URL}/en/Tracking"
 
-        # Step 1: visit the tracking page (starts the server session).
+        # Step 1: visit the tracking page (starts the server session and
+        # lists the account's vehicles).
         try:
             async with session.get(
-                tracking_page_url,
+                TRACKING_PAGE_URL,
                 headers={"User-Agent": self._user_agent},
                 timeout=aiohttp.ClientTimeout(total=20),
                 allow_redirects=True,
@@ -450,24 +495,19 @@ class TrackmateClient:
             self._assets = assets
         del page_html
 
-        # Step 2: negotiate.
-        connection_data = json.dumps([
-            {"name": "trackingupdates"},
-            {"name": "alertshub"},
-            {"name": "taskrouteshub"},
-        ])
-        self._lp_headers = {
-            "User-Agent": self._user_agent,
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-            "X-Requested-With": "XMLHttpRequest",
-            "Referer": tracking_page_url,
-        }
-        negotiate_url = (
-            f"{BASE_URL}/signalr/negotiate?clientProtocol=2.1"
-            f"&connectionData={quote(connection_data)}")
+        # Step 2: the latest position of every vehicle, parked ones too.
         try:
-            async with session.get(
-                negotiate_url, headers=self._lp_headers,
+            await self.fetch_latest()
+        except TrackmateConnectionError as e:
+            if not self._logged_in:
+                raise
+            _LOGGER.debug("Latest positions unavailable: %s", e)
+
+        # Step 3: negotiate with the hub.
+        try:
+            async with session.post(
+                f"{HUB_URL}/negotiate?negotiateVersion=1",
+                headers=self._xhr_headers(), data=b"",
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 if resp.status != 200 or \
@@ -480,103 +520,145 @@ class TrackmateClient:
             raise TrackmateConnectionError(
                 f"SignalR negotiate error: {e}") from e
 
-        token = neg.get("ConnectionToken")
+        if neg.get("error"):
+            raise TrackmateConnectionError(
+                f"SignalR negotiate refused: {neg['error']}")
+        token = neg.get("connectionToken") or neg.get("connectionId")
         if not token:
             raise TrackmateConnectionError("SignalR gave no token")
-        self._lp_base = {
-            "transport": "longPolling",
-            "clientProtocol": "2.1",
-            "connectionToken": token,
-            "connectionData": connection_data,
-        }
+        transports = {t.get("transport")
+                      for t in neg.get("availableTransports") or []
+                      if isinstance(t, dict)}
+        if transports and "WebSockets" not in transports:
+            raise TrackmateConnectionError(
+                "SignalR offers no WebSocket transport")
 
-        # Step 3: connect. The answer carries the current position of
-        # every vehicle, parked ones included.
+        # Step 4: open the WebSocket and complete the handshake.
+        ws_url = (HUB_URL.replace("https://", "wss://", 1)
+                  + f"?id={quote(token, safe='')}")
         try:
-            async with session.get(
-                self._lp_url("connect"), headers=self._lp_headers,
-                timeout=aiohttp.ClientTimeout(total=30, sock_read=25),
-            ) as resp:
-                text = await resp.text()
-                _LOGGER.debug("LP connect -> %s (%d chars)",
-                              resp.status, len(text))
-                if resp.status == 200 and text.strip():
-                    self._merge(json.loads(text))
+            ws = await session.ws_connect(
+                ws_url,
+                headers={"User-Agent": self._user_agent,
+                         "Origin": BASE_URL},
+                timeout=aiohttp.ClientWSTimeout(ws_close=5),
+                autoping=True,
+                max_msg_size=0,
+            )
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            raise TrackmateConnectionError(
+                f"SignalR WebSocket error: {e}") from e
+
+        self._ws = ws
+        self._ws_buffer = ""
+        try:
+            await ws.send_str(json.dumps(
+                {"protocol": "json", "version": 1}) + RS)
+            frames = await self._read_frames(HANDSHAKE_TIMEOUT)
+        except TrackmateConnectionError:
+            self.reset_live()
+            await self._close_stale()
+            raise
+        if not frames:
+            self.reset_live()
+            await self._close_stale()
+            raise TrackmateConnectionError("SignalR handshake timed out")
+        hs = frames.pop(0)
+        if hs.get("error"):
+            self.reset_live()
+            await self._close_stale()
+            raise TrackmateConnectionError(
+                f"SignalR handshake refused: {hs['error']}")
+        now = time.monotonic()
+        self._last_rx = now
+        self._last_tx = now
+        # Anything that arrived with the handshake answer.
+        self._handle_frames(frames)
+
+    async def _read_frames(self, timeout: float) -> list[dict]:
+        """Wait up to `timeout` s for one WebSocket message.
+
+        Returns the hub frames it held (empty on timeout). Raises
+        TrackmateConnectionError when the socket closed.
+        """
+        ws = self._ws
+        if ws is None:
+            raise TrackmateConnectionError("No open SignalR connection")
+        try:
+            msg = await ws.receive(timeout=timeout)
         except asyncio.TimeoutError:
-            _LOGGER.debug("LP connect timeout")
-        except (aiohttp.ClientError, json.JSONDecodeError) as e:
+            return []
+        except (aiohttp.ClientError, OSError) as e:
             self.reset_live()
             raise TrackmateConnectionError(
-                f"SignalR connect error: {e}") from e
+                f"SignalR receive error: {e}") from e
+        if msg.type == aiohttp.WSMsgType.TEXT:
+            self._last_rx = time.monotonic()
+            self._ws_buffer += msg.data
+            *done, self._ws_buffer = self._ws_buffer.split(RS)
+            frames: list[dict] = []
+            for part in done:
+                if not part.strip():
+                    continue
+                try:
+                    frame = json.loads(part)
+                except json.JSONDecodeError:
+                    _LOGGER.debug("SignalR bad frame: %.80s", part)
+                    continue
+                if isinstance(frame, dict):
+                    frames.append(frame)
+            return frames
+        if msg.type == aiohttp.WSMsgType.BINARY:
+            self._last_rx = time.monotonic()
+            return []
+        # CLOSE, CLOSING, CLOSED or ERROR
+        self.reset_live()
+        raise TrackmateConnectionError(
+            f"SignalR connection closed ({msg.type.name}"
+            f"{': ' + str(msg.extra) if msg.extra else ''})")
 
-        # Step 4: start.
-        try:
-            async with session.get(
-                self._lp_url("start"), headers=self._lp_headers,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                await resp.read()
-                _LOGGER.debug("LP start -> %s", resp.status)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-            _LOGGER.debug("LP start error: %s", e)
+    def _handle_frames(self, frames: list[dict]) -> bool:
+        """Apply hub frames. True if new positions arrived."""
+        new = False
+        for frame in frames:
+            kind = frame.get("type")
+            if kind == 1:
+                if str(frame.get("target", "")).lower() in POSITION_TARGETS:
+                    pts = _points_from_motus(frame.get("arguments"))
+                    new = self._store_points(pts) or new
+            elif kind == 7:
+                self.reset_live()
+                reason = frame.get("error") or "no reason given"
+                if new:
+                    return True
+                raise TrackmateConnectionError(
+                    f"SignalR server closed the connection: {reason}")
+        return new
 
     async def poll_live(self) -> bool:
-        """Wait for the next push from the server.
+        """Wait up to one ping interval for the next push.
 
         Returns True when new positions arrived. Raises
         TrackmateConnectionError when the connection has to be reopened.
         """
         if not self.live:
             raise TrackmateConnectionError("No open SignalR connection")
-        session = await self._ensure_http()
-        extra: dict[str, str] = {}
-        if self._msg_id:
-            extra["messageId"] = self._msg_id
-        if self._groups_token:
-            extra["groupsToken"] = self._groups_token
-        try:
-            async with session.get(
-                self._lp_url("poll", extra), headers=self._lp_headers,
-                timeout=aiohttp.ClientTimeout(
-                    total=None, sock_connect=15, sock_read=POLL_TIMEOUT),
-            ) as resp:
-                text = await resp.text()
-                ct = resp.headers.get("Content-Type", "")
-                status = resp.status
-        except asyncio.TimeoutError:
-            # Nothing pushed for a long time: the connection may be dead.
-            self.reset_live()
-            raise TrackmateConnectionError("SignalR poll timed out")
-        except aiohttp.ClientError as e:
-            self.reset_live()
-            raise TrackmateConnectionError(f"SignalR poll error: {e}") from e
-
-        if status != 200 or "json" not in ct:
-            # Expired connection or session (often an HTML login page).
-            self.reset_live()
-            if "login" in text[:2000].lower():
-                self._logged_in = False
-            raise TrackmateConnectionError(
-                f"SignalR poll -> {status} ({ct or 'no type'})")
-        if not text.strip():
-            return False
-        try:
-            msg = json.loads(text)
-        except json.JSONDecodeError as e:
+        now = time.monotonic()
+        if now - self._last_rx > POLL_TIMEOUT:
             self.reset_live()
             raise TrackmateConnectionError(
-                f"SignalR poll bad JSON: {e}") from e
-
-        new = self._merge(msg)
-        if msg.get("T") == 1 or msg.get("D") == 1:
-            # Server asks the client to reconnect or disconnect.
-            self.reset_live()
-            if new:
-                return True
-            raise TrackmateConnectionError("SignalR asked to reconnect")
-        if delay := msg.get("L"):
-            await asyncio.sleep(min(float(delay), 30000) / 1000)
-        return new
+                f"Nothing from SignalR for {POLL_TIMEOUT} s")
+        if now - self._last_tx >= PING_INTERVAL:
+            try:
+                await self._ws.send_str(PING_FRAME)
+            except (aiohttp.ClientError, ConnectionError, OSError) as e:
+                self.reset_live()
+                raise TrackmateConnectionError(
+                    f"SignalR ping failed: {e}") from e
+            self._last_tx = time.monotonic()
+        wait = max(1.0, PING_INTERVAL - (time.monotonic() - self._last_tx))
+        frames = await self._read_frames(wait)
+        return self._handle_frames(frames)
 
     async def get_vehicles(self) -> dict[str, dict[str, Any]]:
         """One-off fetch: reuse the open connection when there is one."""
@@ -602,36 +684,21 @@ class TrackmateClient:
 
 # ══════════════════════════════════════════════════════════════════════════
 
-def _extract_signalr_points(msg: dict) -> list[dict]:
-    """Extract vehicle Points from a SignalR longPoll message.
+def _points_from_motus(value: Any) -> list[dict]:
+    """Collect vehicle Points from hub arguments or a MotusObject list.
 
-    The server sends:
-      {M: [{H: "trackingUpdates",
-            M: "updateBatchPositions",
-            A: [[{Points: [pt1, pt2, ...]}, ...]]}]}
-
-    A[0] is a list of batch objects, each with a Points array.
-    We flatten all Points into a single list.
+    The hub sends updatePositions with one MotusObject ({Points: [...]})
+    and updateBatchPositions with a list of them. GetLatestPositionsForUser
+    answers with a list of MotusObjects too.
     """
     points: list[dict] = []
-    for m in msg.get("M", []):
-        method = m.get("M", "")
-        if "position" not in method.lower() and \
-           "batch" not in method.lower() and \
-           "send" not in method.lower():
-            continue
-        for arg in m.get("A", []):
-            if isinstance(arg, list):
-                # arg = [{Points: [...]}, ...]
-                for batch in arg:
-                    if isinstance(batch, dict):
-                        pts = batch.get("Points", [])
-                        if isinstance(pts, list):
-                            points.extend(pts)
-            elif isinstance(arg, dict):
-                pts = arg.get("Points", [])
-                if isinstance(pts, list):
-                    points.extend(pts)
+    if isinstance(value, dict):
+        pts = value.get("Points")
+        if isinstance(pts, list):
+            points.extend(p for p in pts if isinstance(p, dict))
+    elif isinstance(value, list):
+        for item in value:
+            points.extend(_points_from_motus(item))
     return points
 
 
