@@ -9,6 +9,6 @@
   "requirements": [],
   "dependencies": [],
   "after_dependencies": ["recorder"],
-  "version": "2.6.1",
+  "version": "2.7.2",
   "integration_type": "hub"
 }
