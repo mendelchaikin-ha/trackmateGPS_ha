@@ -89,9 +89,10 @@ class TrackmateEtaSensor(CoordinatorEntity[TrackmateCoordinator], SensorEntity):
                 "arrives_at": dt_util.utc_from_timestamp(
                     60 * round(arrives / 60)).isoformat(),
                 "method": est.method,
-                "distance_m": round(est.distance),
                 "learned_trips": trips,
             }
+            if est.distance is not None:
+                attrs["distance_m"] = round(est.distance)
         changed = minutes != self._minutes or attrs != self._attrs
         self._minutes, self._attrs = minutes, attrs
         return changed
@@ -103,7 +104,9 @@ class TrackmateEtaSensor(CoordinatorEntity[TrackmateCoordinator], SensorEntity):
 
     @callback
     def _tick(self, _now: Any) -> None:
-        if self._minutes is not None and self._refresh():
+        # Always recompute: a parked bus sends little, but its usual arrival
+        # comes into range and counts down with the clock.
+        if self._refresh():
             self.async_write_ha_state()
 
 

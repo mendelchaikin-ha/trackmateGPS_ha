@@ -65,8 +65,8 @@ async def test_eta_sensor(hass):
         coord.eta.ingest(_veh(HOME[0] + 0.02 - 0.001 * i, HOME[1]),
                          now=t + 25 * i)
     assert coord.eta.trips("bus5") == 1
-    # A day later it drives the same way: the estimate follows that route.
-    t += 86400
+    # A week later it drives the same way: the estimate follows that route.
+    t += 7 * 86400  # same kind of day: routes are learned per kind of day
     for i in range(8):
         state["v"] = _veh(HOME[0] + 0.02 - 0.001 * i, HOME[1])
         coord.eta.ingest(state["v"], now=t + 25 * i)

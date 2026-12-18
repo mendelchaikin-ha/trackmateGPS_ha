@@ -14,6 +14,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .eta import BusEta, Estimate, parse_record_time
+from .usual import moving, usual_arrival
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -88,17 +89,25 @@ class EtaManager:
 
     def estimate(self, vid: str, now: float | None = None
                  ) -> tuple[Estimate, float] | None:
-        """(estimate, arrival epoch seconds) for a vehicle, or None."""
+        """(estimate, arrival epoch seconds) for a vehicle, or None.
+
+        A learned-route fit wins. With none, a bus that is not moving gets
+        the time it usually arrives (method "usual"); a moving bus with no
+        fit gets no estimate.
+        """
         now = time.time() if now is None else now
-        bus = self._buses.get(vid)
-        if bus is None or bus.last_fix is None:
+        bus = self.bus(vid)
+        if bus.last_fix is not None and now - bus.last_fix <= STALE_ESTIMATE:
+            est = bus.estimate()
+            if est is not None:
+                return est, bus.last_fix + est.seconds
+        if moving(bus, now):
             return None
-        if now - bus.last_fix > STALE_ESTIMATE:
+        arrives = usual_arrival(bus, now)
+        if arrives is None:
             return None
-        est = bus.estimate()
-        if est is None:
-            return None
-        return est, bus.last_fix + est.seconds
+        dist = bus._trail[-1].dist if bus._trail else None  # noqa: SLF001
+        return Estimate(max(0.0, arrives - now), "usual", dist), arrives
 
     # ── Learning from history ────────────────────────────────────────────
 
